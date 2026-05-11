@@ -1,6 +1,9 @@
+import { eq } from "drizzle-orm";
 import { vi } from "vitest";
 import type * as originalConfigModule from "@/config";
+import db, { schema } from "@/database";
 import * as embeddingClients from "@/knowledge-base/embedding-clients";
+import LimitModel from "@/models/limit";
 import LlmProviderApiKeyModel from "@/models/llm-provider-api-key";
 import LlmProviderApiKeyModelLinkModel from "@/models/llm-provider-api-key-model";
 import ModelModel from "@/models/model";
@@ -436,6 +439,60 @@ describe("organization routes", () => {
         convertToolResultsToToon: false,
         limitCleanupInterval: "12h",
       });
+    });
+
+    test("syncs default user limits for existing members", async ({
+      makeMember,
+      makeUser,
+    }) => {
+      const secondUser = await makeUser();
+      await makeMember(user.id, organizationId);
+      await makeMember(secondUser.id, organizationId);
+      const existingMembers = await db
+        .select()
+        .from(schema.membersTable)
+        .where(eq(schema.membersTable.organizationId, organizationId));
+      expect(existingMembers).toHaveLength(2);
+      const syncSpy = vi.spyOn(
+        LimitModel,
+        "syncDefaultUserLimitsForOrganization",
+      );
+
+      const response = await app.inject({
+        method: "PATCH",
+        url: "/api/organization/llm-settings",
+        payload: {
+          limitCleanupInterval: "24h",
+          defaultUserLimitValue: 25,
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        defaultUserLimitValue: 25,
+        limitCleanupInterval: "24h",
+      });
+      expect(syncSpy).toHaveBeenCalledWith(organizationId, 25, "24h");
+
+      const userLimits = await LimitModel.findAll("user");
+      const defaultUserLimits = userLimits.filter(
+        (limit) => limit.isDefaultUserLimit,
+      );
+      expect(defaultUserLimits).toHaveLength(2);
+      expect(defaultUserLimits).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entityId: user.id,
+            limitValue: 25,
+            cleanupInterval: "24h",
+          }),
+          expect.objectContaining({
+            entityId: secondUser.id,
+            limitValue: 25,
+            cleanupInterval: "24h",
+          }),
+        ]),
+      );
     });
   });
 

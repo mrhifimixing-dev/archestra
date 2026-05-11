@@ -269,6 +269,53 @@ describe("limits routes", () => {
       expect(gpt4oUsage.tokensOut).toBe(0);
     });
 
+    test("cleanup with allForOrganizationId respects per-limit cleanup interval", async ({
+      makeAgent,
+    }) => {
+      const agent = await makeAgent({
+        name: "Monthly Limit Agent",
+        organizationId,
+      });
+
+      const limit = await LimitModel.create({
+        entityType: "agent",
+        entityId: agent.id,
+        limitType: "token_cost",
+        limitValue: 1000000,
+        model: ["gpt-4o"],
+        cleanupInterval: "1m",
+      });
+
+      await LimitModel.updateTokenLimitUsage(
+        "agent",
+        agent.id,
+        "gpt-4o",
+        500,
+        500,
+      );
+
+      const weekOldDate = new Date();
+      weekOldDate.setDate(weekOldDate.getDate() - 7);
+      await LimitModel.patch(limit.id, { lastCleanup: weekOldDate });
+
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/limits",
+      });
+
+      expect(response.statusCode).toBe(200);
+
+      const body = response.json();
+      const returnedLimit = body.find((l: { id: string }) => l.id === limit.id);
+      expect(returnedLimit).toBeDefined();
+
+      const gpt4oUsage = returnedLimit.modelUsage.find(
+        (u: { model: string }) => u.model === "gpt-4o",
+      );
+      expect(gpt4oUsage.tokensIn).toBe(500);
+      expect(gpt4oUsage.tokensOut).toBe(500);
+    });
+
     test("calls cleanupLimitsIfNeeded with query parameters when provided", async ({
       makeAgent,
     }) => {

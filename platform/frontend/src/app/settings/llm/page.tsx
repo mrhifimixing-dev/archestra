@@ -12,6 +12,8 @@ import {
   SettingsSectionStack,
 } from "@/components/settings/settings-block";
 import { CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { MultiSelect } from "@/components/ui/multi-select";
 import {
   Select,
@@ -47,6 +49,11 @@ type CompressionScope = NonNullable<
   >["compressionScope"]
 >;
 type CompressionMode = "disabled" | CompressionScope;
+type LlmSettingsBody = NonNullable<
+  archestraApiTypes.UpdateLlmSettingsData["body"]
+> & {
+  defaultUserLimitValue?: number | null;
+};
 
 const COMPRESSION_MODE_LABELS: Record<CompressionMode, string> = {
   disabled: "Disabled",
@@ -65,6 +72,7 @@ export default function LlmSettingsPage() {
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
   const [cleanupInterval, setCleanupInterval] =
     useState<LimitCleanupInterval>("1h");
+  const [defaultUserLimitValue, setDefaultUserLimitValue] = useState("");
   const toonDocsUrl = getFrontendDocsUrl(
     "platform-costs-and-limits",
     "toon-compression",
@@ -89,6 +97,9 @@ export default function LlmSettingsPage() {
     setCleanupInterval(
       (organization.limitCleanupInterval as LimitCleanupInterval) || "1h",
     );
+    setDefaultUserLimitValue(
+      getOrganizationDefaultUserLimitValue(organization)?.toString() ?? "",
+    );
     const enabledTeams = teams
       .filter((team) => team.convertToolResultsToToon)
       .map((team) => team.id);
@@ -109,6 +120,8 @@ export default function LlmSettingsPage() {
 
   const serverCleanupInterval =
     (organization?.limitCleanupInterval as LimitCleanupInterval) || "1h";
+  const serverDefaultUserLimitValue =
+    getOrganizationDefaultUserLimitValue(organization)?.toString() ?? "";
 
   const serverTeamIds = loadedTeams
     .filter((team) => team.convertToolResultsToToon)
@@ -122,10 +135,13 @@ export default function LlmSettingsPage() {
         JSON.stringify(serverTeamIds));
 
   const hasCleanupChanges = cleanupInterval !== serverCleanupInterval;
+  const hasDefaultUserLimitChanges =
+    defaultUserLimitValue !== serverDefaultUserLimitValue;
 
   const isInitialLoading = isOrganizationPending || areTeamsPending;
   const hasChanges =
-    !isInitialLoading && (hasCompressionChanges || hasCleanupChanges);
+    !isInitialLoading &&
+    (hasCompressionChanges || hasCleanupChanges || hasDefaultUserLimitChanges);
 
   const handleSave = async () => {
     const mutations: Promise<unknown>[] = [];
@@ -137,14 +153,14 @@ export default function LlmSettingsPage() {
           updateLlmSettingsMutation.mutateAsync({
             compressionScope: "organization",
             convertToolResultsToToon: false,
-          }),
+          } as LlmSettingsBody),
         );
       } else if (compressionMode === "organization") {
         mutations.push(
           updateLlmSettingsMutation.mutateAsync({
             compressionScope: "organization",
             convertToolResultsToToon: true,
-          }),
+          } as LlmSettingsBody),
         );
       } else {
         mutations.push(
@@ -152,7 +168,7 @@ export default function LlmSettingsPage() {
             .mutateAsync({
               compressionScope: "team",
               convertToolResultsToToon: false,
-            })
+            } as LlmSettingsBody)
             .then(() =>
               Promise.all(
                 loadedTeams.map((team) =>
@@ -179,7 +195,17 @@ export default function LlmSettingsPage() {
       mutations.push(
         updateLlmSettingsMutation.mutateAsync({
           limitCleanupInterval: cleanupInterval,
-        }),
+        } as LlmSettingsBody),
+      );
+    }
+
+    if (hasDefaultUserLimitChanges) {
+      mutations.push(
+        updateLlmSettingsMutation.mutateAsync({
+          defaultUserLimitValue: defaultUserLimitValue
+            ? Number(defaultUserLimitValue)
+            : null,
+        } as LlmSettingsBody),
       );
     }
 
@@ -195,6 +221,7 @@ export default function LlmSettingsPage() {
   const handleCancel = () => {
     setCompressionMode(serverCompressionMode);
     setCleanupInterval(serverCleanupInterval);
+    setDefaultUserLimitValue(serverDefaultUserLimitValue);
     setSelectedTeamIds(
       loadedTeams
         .filter((team) => team.convertToolResultsToToon)
@@ -280,8 +307,8 @@ export default function LlmSettingsPage() {
         )}
       </SettingsBlock>
       <SettingsBlock
-        title="Limit auto-cleanup interval"
-        description="How often expired or exceeded usage limits are automatically reset."
+        title="Default limit cleanup interval"
+        description="The pre-selected reset schedule used when creating new limits."
         control={
           <WithPermissions
             permissions={{ llmSettings: ["update"] }}
@@ -312,6 +339,35 @@ export default function LlmSettingsPage() {
           </WithPermissions>
         }
       />
+      <SettingsBlock
+        title="Default user limit"
+        description="Apply a default token-cost limit to all existing and new users."
+        control={
+          <WithPermissions
+            permissions={{ llmSettings: ["update"] }}
+            noPermissionHandle="tooltip"
+          >
+            {({ hasPermission }) => (
+              <div className="w-48 space-y-1">
+                <Label className="sr-only">Default user limit value</Label>
+                <Input
+                  value={formatNumericInput(defaultUserLimitValue)}
+                  onChange={(event) =>
+                    setDefaultUserLimitValue(
+                      event.target.value.replace(/[^0-9]/g, ""),
+                    )
+                  }
+                  placeholder="No default"
+                  inputMode="numeric"
+                  disabled={
+                    updateLlmSettingsMutation.isPending || !hasPermission
+                  }
+                />
+              </div>
+            )}
+          </WithPermissions>
+        }
+      />
       <SettingsSaveBar
         hasChanges={hasChanges}
         isSaving={updateLlmSettingsMutation.isPending}
@@ -321,4 +377,21 @@ export default function LlmSettingsPage() {
       />
     </SettingsSectionStack>
   );
+}
+
+function formatNumericInput(value: string) {
+  if (!value) return "";
+  return Number(value).toLocaleString("en-US");
+}
+
+function getOrganizationDefaultUserLimitValue(
+  organization: archestraApiTypes.GetOrganizationResponses["200"] | undefined,
+) {
+  return (
+    organization as
+      | (archestraApiTypes.GetOrganizationResponses["200"] & {
+          defaultUserLimitValue?: number | null;
+        })
+      | undefined
+  )?.defaultUserLimitValue;
 }
